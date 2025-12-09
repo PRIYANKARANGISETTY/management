@@ -1,0 +1,309 @@
+<!--
+File: BookManagementFirebaseApp.html
+Description: Single-file Book Management Web App using Firebase Firestore.
+Instructions (README):
+1. Create a Firebase project at https://console.firebase.google.com/
+2. In Project settings -> Web SDK, register a web app and copy the Firebase configuration object.
+3. Replace the FIREBASE_CONFIG placeholder in the script below with your config (the object containing apiKey, authDomain, projectId, etc.).
+4. In Firebase Console -> Firestore Database, create the database (Start in test mode while developing).
+5. (Optional) Use the "Seed dummy data" button in the UI or uncomment & run seedDummyBooks() in the browser console to insert 5-6 sample books.
+6. Host: open this file locally (Chrome/Firefox) or deploy to GitHub Pages. Make sure your Firestore rules allow reads/writes for testing.
+7. Submission: push to GitHub and submit the repo link.
+
+What this file does:
+- Connects to Firestore using Firebase Web modular SDK
+- Shows books in cards (3 per row on desktop)
+- Sidebar contains Add Book form (Title, Author, Price, Image URL)
+- Real-time updates using onSnapshot: add/update/delete reflect automatically
+- Card buttons: Update Author (prompt), Delete, View Details (modal)
+
+Security note: Do NOT use test mode rules for production. Configure proper auth and security rules when deploying.
+-->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Book Management App (Firebase)</title>
+  <style>
+    :root{--bg:#f4f7fb;--card:#fff;--accent:#2b6cb0}
+    body{margin:0;font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;background:var(--bg);color:#0f172a}
+    .app{display:flex;min-height:100vh}
+    .sidebar{width:320px;padding:20px;background:#ffffff;border-right:1px solid #e6eef7;box-shadow:0 2px 8px rgba(27,45,70,0.03);}
+    .main{flex:1;padding:24px}
+    h1{margin:0 0 10px 0;font-size:20px}
+    form{display:flex;flex-direction:column;gap:10px}
+    label{font-size:13px;color:#334155}
+    input[type='text'], input[type='number']{padding:10px;border:1px solid #e2e8f0;border-radius:8px;font-size:14px}
+    button{padding:10px 12px;border-radius:10px;border:0;background:var(--accent);color:white;font-weight:600;cursor:pointer}
+    .seed{background:#0ea5a4}
+    .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+    .card{background:var(--card);border-radius:12px;padding:12px;box-shadow:0 4px 14px rgba(15,23,42,0.06);display:flex;flex-direction:column;gap:10px}
+    .cover{height:160px;border-radius:8px;background:#eef2ff;background-size:cover;background-position:center}
+    .meta{display:flex;justify-content:space-between;align-items:center}
+    .title{font-weight:700;font-size:15px}
+    .author{font-size:13px;color:#475569}
+    .price{font-weight:700}
+    .actions{display:flex;gap:8px}
+    .btn-ghost{background:transparent;border:1px solid #e2e8f0;padding:8px;border-radius:8px;cursor:pointer}
+    .modal{position:fixed;inset:0;background:rgba(2,6,23,0.5);display:flex;align-items:center;justify-content:center}
+    .modal-card{background:white;padding:20px;border-radius:12px;max-width:520px;width:95%}
+    @media(max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}.sidebar{width:260px}}
+    @media(max-width:640px){.app{flex-direction:column}.sidebar{width:100%;order:2}.main{order:1;padding:12px}.grid{grid-template-columns:repeat(1,1fr)}
+    }
+    .small{font-size:12px;color:#64748b}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <h1>Book Manager</h1>
+      <p class="small">Add a book to your Firestore collection. Changes sync realtime.</p>
+      <form id="addBookForm">
+        <div>
+          <label for="title">Title</label>
+          <input id="title" name="title" type="text" required placeholder="E.g. The Alchemist">
+        </div>
+        <div>
+          <label for="author">Author</label>
+          <input id="author" name="author" type="text" required placeholder="E.g. Paulo Coelho">
+        </div>
+        <div>
+          <label for="price">Price (INR)</label>
+          <input id="price" name="price" type="number" step="0.01" required placeholder="99.99">
+        </div>
+        <div>
+          <label for="image">Image URL</label>
+          <input id="image" name="image" type="text" placeholder="https://.../cover.jpg">
+        </div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button type="submit">Add Book</button>
+          <button type="button" class="seed" id="seedBtn">Seed dummy data</button>
+        </div>
+      </form>
+
+      <hr style="margin:16px 0;border:none;border-top:1px solid #eef2f8">
+      <p class="small">Tips:</p>
+      <ul style="padding-left:18px;color:#475569;font-size:13px">
+        <li>Replace the FIREBASE_CONFIG object below with your project's config.</li>
+        <li>Open browser console to see debug logs.</li>
+      </ul>
+    </aside>
+
+    <main class="main">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+        <h2 style="margin:0">Books</h2>
+        <div class="small">Total: <span id="count">0</span></div>
+      </div>
+
+      <div id="booksGrid" class="grid">
+        <!-- cards injected here -->
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal -->
+  <div id="modal" style="display:none" class="modal" role="dialog" aria-hidden>
+    <div class="modal-card" id="modalCard">
+      <div id="modalContent"></div>
+      <div style="text-align:right;margin-top:12px">
+        <button id="modalClose" class="btn-ghost">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    // ======== FIREBASE CONFIG - REPLACE THIS WITH YOUR PROJECT'S CONFIG ===========
+    const FIREBASE_CONFIG = {
+    apiKey: "AIzaSyCmyepsNfBOoISVnTV9JPrUbVZd2ZPKEIc",
+    authDomain: "book-management-app-45c7b.firebaseapp.com",
+    projectId: "book-management-app-45c7b",
+    storageBucket: "book-management-app-45c7b.firebasestorage.app",
+    messagingSenderId: "534531672774",
+    appId: "1:534531672774:web:343ca049ea57a739b9a5c7"
+    };
+    // ===========================================================================
+
+    // Minimal validation
+    if (!FIREBASE_CONFIG || !FIREBASE_CONFIG.apiKey) {
+      console.warn('Please replace FIREBASE_CONFIG with your Firebase project configuration object.');
+    }
+
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/9.22.2/firebase-app.js';
+    import {
+      getFirestore,
+      collection,
+      addDoc,
+      onSnapshot,
+      doc,
+      updateDoc,
+      deleteDoc,
+      query,
+      orderBy,
+      serverTimestamp
+    } from 'https://www.gstatic.com/firebasejs/9.22.2/firebase-firestore.js';
+
+    // Initialize Firebase
+    const app = initializeApp(FIREBASE_CONFIG);
+    const db = getFirestore(app);
+    const booksCol = collection(db, 'books');
+
+    // UI refs
+    const addBookForm = document.getElementById('addBookForm');
+    const booksGrid = document.getElementById('booksGrid');
+    const countEl = document.getElementById('count');
+    const seedBtn = document.getElementById('seedBtn');
+    const modal = document.getElementById('modal');
+    const modalContent = document.getElementById('modalContent');
+    const modalClose = document.getElementById('modalClose');
+
+    // Add book
+    addBookForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const title = document.getElementById('title').value.trim();
+      const author = document.getElementById('author').value.trim();
+      const price = parseFloat(document.getElementById('price').value);
+      const image = document.getElementById('image').value.trim() || 'https://via.placeholder.com/400x600?text=No+Cover';
+      if (!title || !author || isNaN(price)) return alert('Please fill all fields correctly');
+      try {
+        await addDoc(booksCol, { title, author, price, coverImageURL: image, createdAt: serverTimestamp() });
+        addBookForm.reset();
+      } catch (err) {
+        console.error('Add book error', err);
+        alert('Failed to add book. Check console.');
+      }
+    });
+
+    // Seed dummy books
+    seedBtn.addEventListener('click', async () => {
+      const ok = confirm('This will add 6 dummy books to your Firestore collection. Continue?');
+      if (!ok) return;
+      await seedDummyBooks();
+    });
+
+    async function seedDummyBooks() {
+      const sample = [
+        { title: 'The Alchemist', author: 'Paulo Coelho', price: 199, coverImageURL: 'https://images.unsplash.com/photo-1544937954-21815fca14b9?auto=format&fit=crop&w=400&q=60' },
+        { title: 'Atomic Habits', author: 'James Clear', price: 399, coverImageURL: 'https://images.unsplash.com/photo-1524995997946-a1c2e315a42f?auto=format&fit=crop&w=400&q=60' },
+        { title: 'Clean Code', author: 'Robert C. Martin', price: 499, coverImageURL: 'https://images.unsplash.com/photo-1512820790803-83ca734da794?auto=format&fit=crop&w=400&q=60' },
+        { title: 'Deep Work', author: 'Cal Newport', price: 349, coverImageURL: 'https://images.unsplash.com/photo-1507842217343-583bb7270b66?auto=format&fit=crop&w=400&q=60' },
+        { title: 'Thinking, Fast and Slow', author: 'Daniel Kahneman', price: 450, coverImageURL: 'https://images.unsplash.com/photo-1495446815901-a7297e633e8d?auto=format&fit=crop&w=400&q=60' },
+        { title: 'Design Patterns', author: 'Erich Gamma', price: 550, coverImageURL: 'https://images.unsplash.com/photo-1519681393784-d120267933ba?auto=format&fit=crop&w=400&q=60' }
+      ];
+      try {
+        for (const b of sample) {
+          await addDoc(booksCol, { ...b, createdAt: serverTimestamp() });
+        }
+        alert('Seeded sample books.');
+      } catch (err) {
+        console.error('Seeding error', err);
+        alert('Seeding failed. See console.');
+      }
+    }
+
+    // Realtime listener - ordered by createdAt
+    const q = query(booksCol, orderBy('createdAt'));
+    onSnapshot(q, (snapshot) => {
+      const docs = [];
+      snapshot.forEach(docSnap => {
+        docs.push({ id: docSnap.id, ...docSnap.data() });
+      });
+      renderBooks(docs);
+    }, (err) => {
+      console.error('Snapshot error', err);
+    });
+
+    function renderBooks(books) {
+      booksGrid.innerHTML = '';
+      countEl.textContent = books.length;
+      if (books.length === 0) {
+        booksGrid.innerHTML = '<div style="grid-column:1/-1;padding:20px;background:#fff;border-radius:8px;text-align:center">No books found. Add one from the sidebar or seed dummy data.</div>';
+        return;
+      }
+      for (const b of books) {
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `
+          <div class="cover" style="background-image:url('${escapeHtml(b.coverImageURL || '')}')"></div>
+          <div class="meta">
+            <div>
+              <div class="title">${escapeHtml(b.title || '')}</div>
+              <div class="author">by ${escapeHtml(b.author || '')}</div>
+            </div>
+            <div class="price">₹${(b.price||0).toFixed(2)}</div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div class="small">ID: ${b.id}</div>
+            <div class="actions">
+              <button class="btn-ghost" data-action="update" data-id="${b.id}">Update Author</button>
+              <button class="btn-ghost" data-action="view" data-id="${b.id}">View Details</button>
+              <button class="btn-ghost" data-action="delete" data-id="${b.id}">Delete</button>
+            </div>
+          </div>
+        `;
+        // attach listeners
+        card.querySelectorAll('button').forEach(btn => {
+          btn.addEventListener('click', (e) => handleCardAction(e, b));
+        });
+        booksGrid.appendChild(card);
+      }
+    }
+
+    async function handleCardAction(e, book) {
+      const action = e.currentTarget.getAttribute('data-action');
+      if (action === 'update') {
+        const newAuthor = prompt('Enter new author name', book.author || '');
+        if (newAuthor === null) return; // cancelled
+        const d = doc(db, 'books', book.id);
+        try {
+          await updateDoc(d, { author: newAuthor.trim() });
+        } catch (err) {
+          console.error('Update error', err);
+          alert('Update failed. See console.');
+        }
+      } else if (action === 'delete') {
+        const ok = confirm(`Delete book "${book.title}"?`);
+        if (!ok) return;
+        try {
+          await deleteDoc(doc(db, 'books', book.id));
+        } catch (err) {
+          console.error('Delete error', err);
+          alert('Delete failed. See console.');
+        }
+      } else if (action === 'view') {
+        showModal(book);
+      }
+    }
+
+    function showModal(book) {
+      modalContent.innerHTML = `
+        <h3 style="margin-top:0">${escapeHtml(book.title)}</h3>
+        <div style="display:flex;gap:12px;align-items:center">
+          <img src="${escapeHtml(book.coverImageURL||'https://via.placeholder.com/160x240?text=No+Cover')}" alt="cover" style="width:120px;border-radius:8px;object-fit:cover">
+          <div>
+            <div class="small">Author: <strong>${escapeHtml(book.author)}</strong></div>
+            <div class="small">Price: <strong>₹${(book.price||0).toFixed(2)}</strong></div>
+            <div style="margin-top:8px;color:#475569">Document ID: ${book.id}</div>
+          </div>
+        </div>
+      `;
+      modal.style.display = 'flex';
+      modal.setAttribute('aria-hidden', 'false');
+    }
+
+    modalClose.addEventListener('click', () => { modal.style.display = 'none'; modal.setAttribute('aria-hidden', 'true'); });
+    modal.addEventListener('click', (e) => { if (e.target === modal) { modal.style.display = 'none'; modal.setAttribute('aria-hidden', 'true'); } });
+
+    // small helper to escape HTML in templates
+    function escapeHtml(str){
+      if (!str) return '';
+      return String(str).replace(/[&<>"']/g, function(m){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"}[m];});
+    }
+
+    // Expose seed function to window for manual use
+    window.seedDummyBooks = seedDummyBooks;
+
+  </script>
+</body>
+</html>
